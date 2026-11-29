@@ -109,10 +109,13 @@ async function failure(response: () => Response): Promise<TokenExchangeError> {
 test("a refused subject token or grant is 'rejected' (sign in again)", async () => {
   assert.equal((await failure(() => json(400, { error: "invalid_grant" }))).kind, "rejected");
   assert.equal((await failure(() => json(403, { error: "access_denied" }))).kind, "rejected");
+  assert.equal((await failure(() => json(400, { error: "invalid_request" }))).kind, "rejected", "malformed subject token");
 });
 
 test("bad client credentials or outages are 'unavailable'", async () => {
   assert.equal((await failure(() => json(401, { error: "invalid_client" }))).kind, "unavailable");
+  // What Auth0 actually answers for a wrong client secret.
+  assert.equal((await failure(() => json(401, { error: "access_denied" }))).kind, "unavailable");
   assert.equal((await failure(() => json(503, {}))).kind, "unavailable");
   assert.equal((await failure(() => json(200, { token_type: "Bearer" }))).kind, "unavailable");
   assert.equal(

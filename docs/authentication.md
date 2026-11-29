@@ -87,9 +87,9 @@ Failures:
 
 | What happened | Tool result |
 |---|---|
-| Auth0 refuses the exchange (`invalid_grant`, `access_denied`, other 4xx) | The sign-in challenge |
+| Auth0 refuses the exchange with a 4xx other than 401 (`invalid_grant`, `invalid_request` for a bad subject token, 403 `access_denied`) | The sign-in challenge |
 | API answers 401 or 403 | The sign-in challenge; the cached token is dropped |
-| Bad OBO credentials (`invalid_client`), Auth0 5xx, network error, OBO not configured | Plain tool error ("unavailable") |
+| Bad OBO credentials (Auth0 answers 401 `access_denied`), `invalid_client`, Auth0 5xx, network error, OBO not configured | Plain tool error ("unavailable") |
 | API 404 `unknown_city` | The unknown city error, with the API's city list |
 
 In `chatgpt` mode "the sign-in challenge" is the usual `_meta["mcp/www_authenticate"]`

@@ -22,8 +22,9 @@ export const REFRESH_MARGIN_MS = 60_000;
 
 /**
  * Why an exchange failed:
- * - `rejected`: Auth0 refused the caller's token or the user's grant. Signing
- *   in again can fix it, so tools answer with the sign-in challenge.
+ * - `rejected`: Auth0 refused the caller's token or the user's grant (4xx
+ *   other than 401). Signing in again can fix it, so tools answer with the
+ *   sign-in challenge.
  * - `unavailable`: misconfiguration (bad client credentials) or an outage.
  *   Signing in again does not help, so tools answer with a plain tool error.
  */
@@ -115,7 +116,10 @@ export class OboTokenExchanger {
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const code = z.object({ error: z.string() }).safeParse(body).data?.error;
-      const kind = response.status >= 500 || (code && SERVER_SIDE_ERRORS.has(code)) ? "unavailable" : "rejected";
+      // Auth0 answers a wrong client secret with 401 access_denied, so a 401
+      // means this server's credentials, never the user's token.
+      const serverSide = response.status >= 500 || response.status === 401 || (code && SERVER_SIDE_ERRORS.has(code));
+      const kind = serverSide ? "unavailable" : "rejected";
       // Never log the response body verbatim: keep it to the error code.
       throw new TokenExchangeError(kind, `Token exchange returned ${response.status} ${code ?? "(no error code)"}`);
     }
