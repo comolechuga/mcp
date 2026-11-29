@@ -61,8 +61,8 @@ const orderArgs = { city: "Santiago", variety: "costina", quantity: 1, address: 
 
 const pricesRoute: Route = (request) =>
   request.url === "https://api.example.test/v1/prices?city=Santiago"
-    ? json(200, { city: "Santiago", currency: "CLP", prices: [{ variety: "costina", unitPrice: 1000 }] })
-    : json(500, { error: "unexpected" });
+    ? json(200, { city: "Santiago", currency: "CLP", prices: [{ variety: "costina", unit_price: 1000 }] })
+    : json(500, { detail: "unexpected" });
 
 test("authorizeTool rejects a token without the needed scope", async () => {
   const info = await new TokenVerifier(config()).verify(await issuer.sign({ scope: "orders:read" }));

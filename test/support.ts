@@ -122,7 +122,7 @@ export async function withApp(
 ) {
   const config = testConfig(issuer, { authChallengeMode: options.mode, ...options.config });
   const downstream = fakeFetch(
-    options.route ?? ((request) => json(500, { error: "unexpected", message: `unexpected ${request.url}` })),
+    options.route ?? ((request) => json(500, { detail: `unexpected ${request.url}` })),
   );
   const deps = {
     config,

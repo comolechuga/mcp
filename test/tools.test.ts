@@ -31,6 +31,7 @@ after(() => {
 const apiToken = fakeJwt(Math.floor(Date.now() / 1000) + 900, { aud: "https://api.example.test" });
 const cities = ["Santiago", "Valparaíso"];
 
+/** An order as the tools return it (camelCase). */
 const order = {
   id: "o1",
   city: "Santiago",
@@ -46,16 +47,32 @@ const order = {
   createdBy: { clientId: "obo-client", actor: "chatgpt-client" },
 };
 
+/** The same order as the API returns it (snake_case, FastAPI defaults). */
+const apiOrder = {
+  id: "o1",
+  city: "Santiago",
+  variety: "costina",
+  quantity: 2,
+  address: "Av. Siempre Viva 742",
+  unit_price: 1000,
+  shipping_fee: 2990,
+  total: 4990,
+  currency: "CLP",
+  status: "pending",
+  created_at: "2026-11-29T12:00:00.000Z",
+  created_by: { client_id: "obo-client", actor: "chatgpt-client" },
+};
+
 /** Auth0 and API happy path; `api` overrides API answers per request. */
 function route(api?: (request: RecordedRequest) => Response | undefined) {
   return (request: RecordedRequest) => {
     if (request.url === tokenUrl) return json(200, { access_token: apiToken, expires_in: 900 });
     const custom = api?.(request);
     if (custom) return custom;
-    if (request.url === `${apiBaseUrl}/v1/cities`) return json(200, { cities });
-    if (request.url === `${apiBaseUrl}/v1/orders` && request.method === "POST") return json(201, { order });
-    if (request.url.startsWith(`${apiBaseUrl}/v1/orders`)) return json(200, { orders: [order] });
-    return json(500, { error: "unexpected" });
+    if (request.url === `${apiBaseUrl}/v1/cities`) return json(200, cities);
+    if (request.url === `${apiBaseUrl}/v1/orders` && request.method === "POST") return json(201, apiOrder);
+    if (request.url.startsWith(`${apiBaseUrl}/v1/orders`)) return json(200, [apiOrder]);
+    return json(500, { detail: "unexpected" });
   };
 }
 
@@ -102,7 +119,7 @@ test("exchanged tokens are reused across calls", async () => {
 
 test("chatgpt mode: API 403 maps to the _meta challenge and drops the cached token", async () => {
   const forbidden = (r: RecordedRequest) =>
-    r.url.startsWith(`${apiBaseUrl}/v1/orders`) ? json(403, { error: "insufficient_scope", message: "no" }) : undefined;
+    r.url.startsWith(`${apiBaseUrl}/v1/orders`) ? json(403, { detail: "Not enough permissions" }) : undefined;
   await withApp(issuer.url, { mode: "chatgpt", route: route(forbidden) }, async (url, requests) => {
     const callerToken = await issuer.sign();
     const response = await callTool(url, "list_lettuce_orders", callerToken);
@@ -120,7 +137,7 @@ test("chatgpt mode: API 403 maps to the _meta challenge and drops the cached tok
 
 test("chatgpt mode: API 401 maps to the _meta challenge", async () => {
   const unauthorized = (r: RecordedRequest) =>
-    r.method === "POST" && r.url === `${apiBaseUrl}/v1/orders` ? json(401, { error: "invalid_token" }) : undefined;
+    r.method === "POST" && r.url === `${apiBaseUrl}/v1/orders` ? json(401, { detail: "Could not validate credentials" }) : undefined;
   await withApp(issuer.url, { mode: "chatgpt", route: route(unauthorized) }, async (url) => {
     const result = await rpcResult(await callTool(url, "create_lettuce_order", await issuer.sign(), orderArgs));
     assert.equal(result.isError, true);
@@ -159,7 +176,7 @@ test("order tools fail closed when OBO is not configured", async () => {
 
 test("mcp-spec mode: API 403 is a tool error (the HTTP status is already 200)", async () => {
   const forbidden = (r: RecordedRequest) =>
-    r.url.startsWith(`${apiBaseUrl}/v1/orders`) ? json(403, { error: "insufficient_scope" }) : undefined;
+    r.url.startsWith(`${apiBaseUrl}/v1/orders`) ? json(403, { detail: "Not enough permissions" }) : undefined;
   await withApp(issuer.url, { mode: "mcp-spec", route: route(forbidden) }, async (url) => {
     const response = await callTool(url, "list_lettuce_orders", await issuer.sign());
     assert.equal(response.status, 200);
@@ -172,7 +189,7 @@ test("mcp-spec mode: API 403 is a tool error (the HTTP status is already 200)", 
 test("unknown city keeps the archived tool error, for prices and orders", async () => {
   const unknown = (r: RecordedRequest) =>
     r.url.includes("/v1/prices") || (r.method === "POST" && r.url.endsWith("/v1/orders"))
-      ? json(404, { error: "unknown_city", message: "Unknown city" })
+      ? json(404, { detail: 'Unknown city "Gotham".' })
       : undefined;
   await withApp(issuer.url, { mode: "chatgpt", route: route(unknown) }, async (url) => {
     const expected = '"Gotham" is not a supported city. Supported cities: Santiago, Valparaíso.';
@@ -198,26 +215,43 @@ test("API outage on the public tool is a tool error", async () => {
 
 test("ApiClient encodes the city and sends no token to public routes", async () => {
   const downstream = fakeFetch(() =>
-    json(200, { city: "Viña del Mar", currency: "CLP", prices: [{ variety: "morada", unitPrice: 1500 }] }),
+    json(200, { city: "Viña del Mar", currency: "CLP", prices: [{ variety: "morada", unit_price: 1500 }] }),
   );
   const prices = await new ApiClient(apiBaseUrl, downstream.fetch).prices("viña del mar");
   assert.equal(prices.city, "Viña del Mar");
+  assert.deepEqual(prices.prices, [{ variety: "morada", unitPrice: 1500 }]);
   assert.equal(downstream.requests[0]!.url, `${apiBaseUrl}/v1/prices?city=vi%C3%B1a+del+mar`);
   assert.equal(downstream.requests[0]!.headers.authorization, undefined);
 });
 
-test("ApiClient turns error bodies into ApiError", async () => {
-  const downstream = fakeFetch(() => json(400, { error: "invalid_request", message: "quantity must be <= 50" }));
-  const error = await new ApiClient(apiBaseUrl, downstream.fetch)
+test("ApiClient turns FastAPI error bodies into ApiError", async () => {
+  const validation = fakeFetch(() =>
+    json(422, {
+      detail: [{ type: "less_than_equal", loc: ["body", "quantity"], msg: "Input should be less than or equal to 50" }],
+    }),
+  );
+  const error = await new ApiClient(apiBaseUrl, validation.fetch)
     .createOrder("t", { city: "Santiago", variety: "costina", quantity: 51, address: "Somewhere 1" })
     .catch((e: unknown) => e);
   assert.ok(error instanceof ApiError);
-  assert.equal(error.status, 400);
-  assert.equal(error.code, "invalid_request");
-  assert.equal(error.apiMessage, "quantity must be <= 50");
+  assert.equal(error.status, 422);
+  assert.equal(error.detail, "quantity: Input should be less than or equal to 50");
+
+  const notFound = fakeFetch(() => json(404, { detail: "Order not found" }));
+  const missing = await new ApiClient(apiBaseUrl, notFound.fetch).listOrders("t").catch((e: unknown) => e);
+  assert.ok(missing instanceof ApiError);
+  assert.equal(missing.detail, "Order not found");
+});
+
+test("ApiClient maps orders to the tool schema, without a null actor", async () => {
+  const downstream = fakeFetch(() =>
+    json(200, [{ ...apiOrder, created_by: { client_id: "spa", actor: null } }]),
+  );
+  const [mapped] = await new ApiClient(apiBaseUrl, downstream.fetch).listOrders("t");
+  assert.deepEqual(mapped, { ...order, createdBy: { clientId: "spa" } });
 });
 
 test("ApiClient rejects responses that break the contract", async () => {
-  const downstream = fakeFetch(() => json(200, { orders: [{ id: 1 }] }));
+  const downstream = fakeFetch(() => json(200, [{ id: 1 }]));
   await assert.rejects(new ApiClient(apiBaseUrl, downstream.fetch).listOrders("t"));
 });

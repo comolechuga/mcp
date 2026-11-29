@@ -2,6 +2,10 @@
  * Client for the lettuce API (contract section 8). The MCP holds no data: every
  * tool calls the API. Public routes are called without a token. Order routes
  * get an API token obtained through On-Behalf-Of token exchange (./auth/obo.ts).
+ *
+ * The API speaks snake_case (FastAPI defaults). The tools keep their own
+ * camelCase schemas, so responses are mapped here and the tools never see the
+ * API's field names.
  */
 import { z } from "zod";
 
@@ -51,14 +55,83 @@ export interface NewOrder {
   address: string;
 }
 
+// --- API wire format (snake_case), mapped to the tool schemas above. --------
+
+const apiPricesSchema = z
+  .object({
+    city: z.string(),
+    currency: z.literal("CLP"),
+    prices: z.array(z.object({ variety: z.enum(VARIETIES), unit_price: z.number() })),
+  })
+  .transform(
+    (p): Prices => ({
+      city: p.city,
+      currency: p.currency,
+      prices: p.prices.map((price) => ({ variety: price.variety, unitPrice: price.unit_price })),
+    }),
+  );
+
+const apiOrderSchema = z
+  .object({
+    id: z.string(),
+    city: z.string(),
+    variety: z.enum(VARIETIES),
+    quantity: z.number().int(),
+    address: z.string(),
+    unit_price: z.number(),
+    shipping_fee: z.number(),
+    total: z.number(),
+    currency: z.literal("CLP"),
+    status: z.enum(ORDER_STATUSES),
+    created_at: z.string(),
+    created_by: z.object({ client_id: z.string(), actor: z.string().nullish() }),
+  })
+  .transform(
+    (o): Order => ({
+      id: o.id,
+      city: o.city,
+      variety: o.variety,
+      quantity: o.quantity,
+      address: o.address,
+      unitPrice: o.unit_price,
+      shippingFee: o.shipping_fee,
+      total: o.total,
+      currency: o.currency,
+      status: o.status,
+      createdAt: o.created_at,
+      createdBy: {
+        clientId: o.created_by.client_id,
+        ...(o.created_by.actor ? { actor: o.created_by.actor } : {}),
+      },
+    }),
+  );
+
+/**
+ * FastAPI error body: `detail` is a string, or for validation errors (422) a
+ * list of `{ loc, msg }`.
+ */
+const apiErrorSchema = z.object({
+  detail: z.union([
+    z.string(),
+    z.array(z.object({ loc: z.array(z.union([z.string(), z.number()])), msg: z.string() })),
+  ]),
+});
+
+function detailText(body: unknown): string | undefined {
+  const parsed = apiErrorSchema.safeParse(body);
+  if (!parsed.success) return undefined;
+  const { detail } = parsed.data;
+  if (typeof detail === "string") return detail;
+  // Drop the "body" prefix FastAPI puts in front of request body fields.
+  return detail.map((e) => `${e.loc.filter((part) => part !== "body").join(".")}: ${e.msg}`).join("; ");
+}
+
 /** A non-2xx API response, or a response that does not match the contract. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    /** `error` field of the JSON error body, when present. */
-    readonly code: string | undefined,
-    /** `message` field of the JSON error body, meant for humans. */
-    readonly apiMessage: string | undefined,
+    /** `detail` of the error body, as text meant for humans. */
+    readonly detail: string | undefined,
     message: string,
   ) {
     super(message);
@@ -74,23 +147,23 @@ export class ApiClient {
 
   async cities(): Promise<string[]> {
     const body = await this.request("GET", "/v1/cities");
-    return z.object({ cities: z.array(z.string()) }).parse(body).cities;
+    return z.array(z.string()).parse(body);
   }
 
   async prices(city: string): Promise<Prices> {
     const body = await this.request("GET", `/v1/prices?${new URLSearchParams({ city })}`);
-    return pricesSchema.parse(body);
+    return apiPricesSchema.parse(body);
   }
 
   async listOrders(token: string, status?: OrderStatus): Promise<Order[]> {
     const query = status ? `?${new URLSearchParams({ status })}` : "";
     const body = await this.request("GET", `/v1/orders${query}`, { token });
-    return z.object({ orders: z.array(orderSchema) }).parse(body).orders;
+    return z.array(apiOrderSchema).parse(body);
   }
 
   async createOrder(token: string, order: NewOrder): Promise<Order> {
     const body = await this.request("POST", "/v1/orders", { token, body: order });
-    return z.object({ order: orderSchema }).parse(body).order;
+    return apiOrderSchema.parse(body);
   }
 
   private async request(
@@ -110,13 +183,11 @@ export class ApiClient {
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      const error = z.object({ error: z.string(), message: z.string().optional() }).safeParse(body);
+      const detail = detailText(body);
       throw new ApiError(
         response.status,
-        error.success ? error.data.error : undefined,
-        error.success ? error.data.message : undefined,
-        `${method} ${path} returned ${response.status}` +
-          (error.success ? ` ${error.data.error}: ${error.data.message ?? ""}` : ""),
+        detail,
+        `${method} ${path} returned ${response.status}` + (detail ? `: ${detail}` : ""),
       );
     }
     return body;

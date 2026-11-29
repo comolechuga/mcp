@@ -37,7 +37,8 @@ async function unknownCity(api: ApiClient, input: string): Promise<CallToolResul
  * Runs `call` with an API token for `user`, obtained through OBO with the
  * tool's scope, and maps failures to tool results:
  * - exchange rejected, API 401 or 403: the tool challenge (sign in again);
- * - API 404 unknown_city: the unknown city error;
+ * - API 404 when creating an order: the unknown city error (the only 404 there);
+ * - API 422: the order was not accepted, with the API's validation detail;
  * - anything else: a generic tool error. Details go to the log only.
  */
 async function withApiToken(
@@ -75,10 +76,10 @@ async function withApiToken(
         deps.obo.invalidate(user.sub, scope);
         return downstreamDenied(deps.config, tool, error.status === 401 ? "missing_token" : "insufficient_scope");
       }
-      if (error.status === 404 && error.code === "unknown_city" && context.city !== undefined) {
+      if (error.status === 404 && context.city !== undefined) {
         return unknownCity(deps.api, context.city);
       }
-      if (error.status === 400) return toolError(`The order was not accepted${error.apiMessage ? `: ${error.apiMessage}` : "."}`);
+      if (error.status === 422) return toolError(`The order was not accepted${error.detail ? `: ${error.detail}` : "."}`);
     }
     return toolError(UNAVAILABLE);
   }
@@ -117,7 +118,8 @@ export function createMcpServer(deps: ToolDeps): McpServer {
         const lines = result.prices.map((p) => `- ${p.variety}: $${p.unitPrice} CLP`).join("\n");
         return ok({ ...result }, `Lettuce prices in ${result.city} (mock data):\n${lines}`);
       } catch (error) {
-        if (error instanceof ApiError && error.status === 404 && error.code === "unknown_city") {
+        // /v1/prices returns 404 only for an unknown city.
+        if (error instanceof ApiError && error.status === 404) {
           return unknownCity(api, city);
         }
         console.error(`get_lettuce_prices: ${error instanceof Error ? error.message : String(error)}`);
