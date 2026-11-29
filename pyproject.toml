@@ -1,0 +1,28 @@
+[project]
+name = "comolechuga-mcp"
+version = "0.3.0"
+description = "MCP server of the comolechuga PoC, for ChatGPT."
+requires-python = ">=3.14"
+dependencies = [
+    "fastmcp==4.2.6",
+    "httpx",
+    "pydantic-settings",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "cryptography",
+    "pyjwt",
+    "pytest",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

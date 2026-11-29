@@ -1,176 +1,86 @@
-# Authentication: ChatGPT vs the MCP spec
+# Authentication
 
-The comolechuga MCP has one public tool and three tools that need sign-in. This
-page explains how the server tells a client to sign in or grant more scopes, why
-the ChatGPT method differs from the MCP spec, how the server gets a token for
-the API, and what has been verified in practice.
+How a client signs in to this MCP server, and how the server calls the API as
+that user.
 
-Code: `src/auth/`, starting at `mode.ts`. This design was carried over from the
-archived `public-chatgpt-app` server; only the data access changed.
+## Sign-in for the whole server
 
-## Two challenge mechanisms
+Every request to `/mcp` needs an Auth0 access token for this server
+(`aud = https://mcp.comolechuga.cl/mcp`) carrying `orders:read` and
+`orders:write`. FastMCP's `RemoteAuthProvider` enforces it before any MCP
+message is handled, following the MCP specification:
 
-A client learns that it must run OAuth from a *challenge*: an RFC 6750
-`Bearer` value with `resource_metadata`, `error` and `scope`. ChatGPT and the
-MCP spec deliver it in different ways, and one response cannot carry both. A
-challenge is either an HTTP error or a successful JSON-RPC response.
+| Request | Response |
+|---|---|
+| No token | `401`, `WWW-Authenticate: Bearer resource_metadata="https://mcp.comolechuga.cl/.well-known/oauth-protected-resource/mcp"` |
+| Invalid, expired or foreign token | `401`, `Bearer error="invalid_token", ...` |
+| Valid token without both scopes | `403`, `Bearer error="insufficient_scope", ...` |
+| `GET /.well-known/oauth-protected-resource/mcp` | RFC 9728 metadata: `resource`, the Auth0 issuer as authorization server, `scopes_supported = [orders:read, orders:write]` |
 
-| | ChatGPT ([Apps SDK](https://developers.openai.com/apps-sdk/build/auth)) | MCP spec ([2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)) |
-|---|---|---|
-| Protected tool, no token | HTTP 200, tool result `isError: true` | HTTP 401 |
-| Token lacks a scope | HTTP 200, tool result `isError: true` | HTTP 403 `insufficient_scope` |
-| Challenge location | `_meta["mcp/www_authenticate"]` in the tool result | `WWW-Authenticate` response header |
-| `error` param with no token | Required (`insufficient_scope` in OpenAI's example) | Omitted (RFC 6750 section 3.1) |
-| Per-tool auth declaration | `securitySchemes` (`noauth`, `oauth2` + scopes) | Not defined, auth is per HTTP request |
+The client then discovers Auth0 from the metadata, registers itself (ChatGPT
+with its Client ID Metadata Document `https://chatgpt.com/oauth/client.json`,
+the Inspector with dynamic registration), runs the authorization code flow with
+PKCE and `resource=https://mcp.comolechuga.cl/mcp`, and retries. Auth0 gives
+every third-party client the resource server's default grant
+(`infra/auth0.tf`).
 
-`AUTH_CHALLENGE_MODE` selects one of them:
+There is one implementation for every client: no per-tool `securitySchemes`,
+no `_meta["mcp/www_authenticate"]` tool errors, no challenge modes. In ChatGPT
+the app is created with the auth method **"OAuth"**, so the account is linked
+when the app is connected.
 
-- `chatgpt` (default, production): `src/auth/chatgpt.ts`. The tool handler
-  returns the challenge as a tool error.
-- `mcp-spec` (local, MCP Inspector): `src/auth/mcp-spec.ts`. Express middleware
-  rejects protected `tools/call` requests before MCP dispatch.
+### Why not public tools
 
-Both modes behave the same in these cases:
-
-- Invalid or expired tokens get HTTP 401 `invalid_token`.
-- Public tools and non-tool requests (`initialize`, `tools/list`) work without a token.
-- Every tool publishes `securitySchemes`. Spec clients ignore them.
-- Tool access rules are defined once, in `src/auth/access.ts`.
-- The tool handler checks access on every call.
-
-### Why production uses `chatgpt`
-
-OpenAI documents the tool result challenge as the trigger for its per-tool
-account linking UI: "This `WWW-Authenticate` payload is what actually triggers
-the tool-level OAuth UI". OpenAI mentions HTTP 401 for re-authorization only in
-general terms and never mentions 403.
-
-In the mixed setup, a public tool plus protected tools, the tool result is the
-only documented path. We have not tested how ChatGPT reacts to HTTP 401 or 403
-on a `tools/call`.
-
-### Why `mcp-spec` exists
-
-Spec clients such as the MCP Inspector start OAuth only from an HTTP 401 or 403.
-They ignore a tool error with `_meta`. The `mcp-spec` mode lets us test the full
-OAuth flow locally without ChatGPT.
+The first version, kept at the `poc-v1-typescript` tag, had a public price tool
+and linked the account on the first protected tool. That needed two challenge
+mechanisms, ChatGPT's tool-result challenge and the specification's HTTP 401,
+because one response cannot carry both. It saved little: ChatGPT requests
+every advertised scope at sign-in anyway, so incremental authorization only
+changed *when* the account was linked. FastMCP's authorization is for the whole
+server, and its per-component rules hide components instead of challenging,
+so the simpler model also fits the framework.
 
 ## Calling the API: On-Behalf-Of token exchange
 
-The MCP holds no data. Protected tools never forward the caller's token to the
-API. After the local check passes, `src/auth/obo.ts` exchanges it at Auth0
-(RFC 8693, `POST {issuer}oauth/token`, JSON body) for an API token:
+The caller's token is never forwarded to the API (the MCP specification
+forbids token passthrough). Each tool exchanges it at Auth0
+(`app/obo.py`):
 
-| Field | Value |
-|---|---|
-| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
-| `subject_token` / `subject_token_type` | the caller's token / `urn:ietf:params:oauth:token-type:access_token` |
-| `requested_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
-| `audience` | `https://api.comolechuga.cl` |
-| `scope` | only the tool's scope (`orders:read` or `orders:write`) |
-| `client_id`, `client_secret` | the OBO Custom API client (`OBO_CLIENT_ID`, `OBO_CLIENT_SECRET`) |
+```
+POST https://comolechuga-dev.us.auth0.com/oauth/token
+grant_type=urn:ietf:params:oauth:grant-type:token-exchange
+subject_token=<caller's token>  subject_token_type=...:access_token
+requested_token_type=...:access_token
+audience=https://api.comolechuga.cl  scope=<the tool's scope>
+client_id, client_secret  (the OBO Custom API client)
+```
 
-The OBO client is a Custom API client tied to the MCP resource server
-(`resource_server_identifier`), so Auth0 accepts only subject tokens issued for
-this MCP. There is one per resource server: production
-(`https://mcp.comolechuga.cl/mcp`) and local (`http://localhost:8080/mcp`).
-
-Verified on this tenant (2026-11-29): the result has `aud` = the API, the same
-`sub`, `client_id` = the OBO client, and
-`act: { sub: <OBO client>, act: { sub: <original client> } }`. There is no
-refresh token, and `expires_in` is the API's token lifetime (900 s).
-
-Exchanged tokens are cached in memory per `(sub, scope)` until 60 s before
-`exp`. Concurrent calls share one exchange.
+- The API token keeps the user's `sub`, has `client_id` = the OBO client and
+  `act: {sub: <OBO client>, act: {sub: <ChatGPT's client>}}`, which the API
+  logs and stores on orders.
+- Tokens are cached in memory per `(sub, scope)` until 60 s before expiry, and
+  concurrent calls share one exchange.
+- `get_lettuce_prices` also sends a token, the read token shared with
+  `list_lettuce_orders`. `GET /v1/prices` is public, but with a token the API
+  records who searched.
 
 Failures:
 
 | What happened | Tool result |
 |---|---|
-| Auth0 refuses the exchange with a 4xx other than 401 (`invalid_grant`, `invalid_request` for a bad subject token, 403 `access_denied`) | The sign-in challenge |
-| API answers 401 or 403 | The sign-in challenge; the cached token is dropped |
-| Bad OBO credentials (Auth0 answers 401 `access_denied`), `invalid_client`, Auth0 5xx, network error, OBO not configured | Plain tool error ("unavailable") |
-| API 404 from `/v1/prices` or `POST /v1/orders` (the API returns 404 there only for an unknown city) | The unknown city error, with the API's city list |
-| API 422 when creating an order | "The order was not accepted", with the API's validation `detail` |
+| Auth0 refuses the exchange with a 4xx other than 401 (`invalid_grant`, `access_denied`, ...) | "Sign in again" |
+| API answers 401 or 403 | "Sign in again"; the cached token is dropped |
+| Bad OBO credentials (Auth0 answers 401), Auth0 5xx, network error, OBO not configured | "Unavailable" |
+| API 404 from `/v1/prices` or `POST /v1/orders` | Unknown city, with the API's city list |
+| API 422 from `POST /v1/orders` | "The order was not accepted", with the validation detail |
 
-In `chatgpt` mode "the sign-in challenge" is the usual `_meta["mcp/www_authenticate"]`
-tool error. In `mcp-spec` mode the HTTP response has already started when the
-tool runs, so it is a plain tool error; sign in again with `--relogin`.
+A tool cannot answer with an HTTP challenge once the MCP message is being
+handled, so a refused downstream token is a tool error asking to sign in
+again. In practice it does not happen: the server only accepts tokens with
+both scopes, and the OBO client is granted both.
 
-## Scopes in the challenge
+## Local development
 
-- The challenge `scope` lists every scope the called tool needs. When a request
-  calls several tools, they all go into one challenge, so there is one
-  authorization round trip.
-- It does not repeat the scopes the client already holds. The 2026-07-28 spec
-  makes merging them a client responsibility: "computing the union of the
-  client's previously requested scope set and the scopes from the current
-  challenge". OpenAI does not say whether ChatGPT does this.
-- `scopes_supported` in the protected resource metadata lists every scope.
-  The 2026 spec says it should be "the minimal set of scopes necessary for
-  basic functionality", with the rest requested through step-up.
-
-## ChatGPT setup
-
-- When creating the app, pick the auth method **"OAuth + No auth"**. With plain
-  "OAuth", ChatGPT links the account at creation. With "OAuth + No auth", the
-  public tool works right away, and linking happens the first time a protected
-  tool returns the challenge.
-- ChatGPT registers through a Client ID Metadata Document
-  (`https://chatgpt.com/oauth/client.json`). Auth0 creates a dynamic
-  third-party client for it (`tpc_…`), which gets the MCP resource server's
-  default third-party grant (`infra/auth0.tf`).
-
-## Verified behaviour
-
-**Production, this server (2026-11-29).** The full evidence is in
-[platform/docs/verification.md](https://github.com/comolechuga/platform/blob/main/docs/verification.md).
-
-- The public tool runs without sign-in. The first protected tool returns the
-  `_meta` challenge, and ChatGPT shows the sign-in prompt ("OAuth + No auth").
-- After sign-in, the order tools work through OBO. The API records
-  `client_id` = the OBO client and an `act` chain ending at
-  `https://chatgpt.com/oauth/client.json`. A repeated call reuses the cached
-  exchanged token.
-- ChatGPT requested every advertised scope at sign-in, not only the scope of
-  the tool that triggered it. The same happened with the MCP Inspector (below).
-- Production accepts only ChatGPT's client certificate (`MTLS_MODE=enforce`).
-  `curl` and the MCP Inspector get 403, and the protected resource metadata
-  stays public.
-- Each reconnect starts with ChatGPT probes (`aiohttp`) that send no `Accept`
-  header and get 406, plus one 400 before the first successful call. Both are
-  expected and harmless.
-
-**Local, `mcp-spec` mode, MCP Inspector CLI 2.17.0**
-
-- `list_lettuce_orders` without a token returns 401 with
-  `scope="orders:read"`.
-- The Inspector then discovers both metadata documents, registers through DCR,
-  opens the browser, gets a token, and retries successfully.
-- The Inspector requested every scope in `scopes_supported`
-  (`orders:read orders:write offline_access`), not only the challenge scope.
-  Because of that, the 403 step-up path never triggers. It is covered only by
-  unit tests.
-- Each Inspector DCR registration creates an Auth0 client that counts toward
-  the dynamic client limit.
-
-```sh
-# .env: AUTH_CHALLENGE_MODE=mcp-spec, then npm run dev or docker compose up
-MCP_AUTO_OPEN_ENABLED=true npx @modelcontextprotocol/inspector --cli \
-  http://localhost:8080/mcp --transport http \
-  --method tools/call --tool-name list_lettuce_orders --oauth-debug
-```
-
-`MCP_AUTO_OPEN_ENABLED=true` is needed when stdin is not a TTY. Use `--relogin`
-to discard the stored token.
-
-## Open questions
-
-- Does ChatGPT honour HTTP 401 or 403 on `tools/call` in "OAuth + No auth" mode?
-  If it does, `mcp-spec` could become the only mode.
-- ChatGPT requests all advertised scopes at the first sign-in. Would
-  advertising only `orders:read` in `scopes_supported` make it request
-  `orders:write` later through step-up? When it re-authorizes, does it merge
-  the scopes it already holds, as the MCP specification asks?
-- Does Auth0 OBO refuse a scope that the subject token does not carry? This
-  is not verified; see the verification page.
+`http://localhost:8080/mcp` is a separate Auth0 resource server with its own
+OBO client, so a local token is useless in production. See the README for the
+Inspector commands.

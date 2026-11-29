@@ -53,18 +53,8 @@ resource "google_cloud_run_v2_service" "mcp" {
         value = local.issuer
       }
       env {
-        name  = "AUTH0_AUDIENCE"
-        value = auth0_resource_server.mcp["prod"].identifier
-      }
-      env {
-        # ChatGPT only links accounts per tool from tool result challenges.
-        # See src/auth/mode.ts.
-        name  = "AUTH_CHALLENGE_MODE"
-        value = "chatgpt"
-      }
-      env {
         # Only ChatGPT (OpenAI-managed client certificate) may connect.
-        # See src/auth/client-cert.ts. Verified with ChatGPT traffic in observe mode.
+        # See app/client_cert.py. Verified with ChatGPT traffic in observe mode.
         name  = "MTLS_MODE"
         value = "enforce"
       }

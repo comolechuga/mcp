@@ -26,16 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
+      - uses: astral-sh/setup-uv@v10.4.0 # publishes no major-version tags
         with:
-          node-version: 24
-          cache: npm
+          version: 0.12.10
 
       - name: Test
         run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm test
+          uv sync --locked
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run pytest
 
       - uses: google-github-actions/auth@v3
         with:
@@ -48,7 +48,7 @@ jobs:
         id: image
         run: |
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
-          docker build --target prod -t "$IMAGE:${{ github.sha }}" .
+          docker build -t "$IMAGE:${{ github.sha }}" .
           docker push "$IMAGE:${{ github.sha }}"
           digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.sha }}")
           echo "ref=$digest" >> "$GITHUB_OUTPUT"

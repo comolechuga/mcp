@@ -1,6 +1,10 @@
-node_modules
-dist
-test
+.venv
+__pycache__
+.pytest_cache
+.ruff_cache
+infra
+tests
+docs
+.git
+.github
 .env
-.env.*
-*.log

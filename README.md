@@ -1,89 +1,81 @@
 # comolechuga MCP
 
-MCP server at `https://mcp.comolechuga.cl/mcp` that lets ChatGPT search
-lettuce prices and manage the signed-in user's orders. It holds no data: every
-tool calls the [lettuce API](https://github.com/comolechuga/api)
-(`https://api.comolechuga.cl`). The repository contracts live in
-[`platform/docs/contracts.md`](https://github.com/comolechuga/platform/blob/main/docs/contracts.md)
-(sections 7 and 9 for this service).
+MCP server of the comolechuga proof of concept, served at
+`https://mcp.comolechuga.cl/mcp` for ChatGPT. It holds no data: every tool
+calls the [comolechuga API](https://github.com/comolechuga/api) as the
+signed-in user. The contract is section 9 of
+[`platform/docs/contracts.md`](https://github.com/comolechuga/platform/blob/main/docs/contracts.md).
 
 ## Tools
 
-| Tool | Auth | Purpose | API call |
-|---|---|---|---|
-| `get_lettuce_prices` | `noauth` | Search lettuce prices by city | `GET /v1/prices?city=`, no token |
-| `list_lettuce_orders` | `oauth2`, `orders:read` | List the user's orders | `GET /v1/orders`, OBO token |
-| `create_lettuce_order` | `oauth2`, `orders:write` | Create an order | `POST /v1/orders`, OBO token |
-| `whoami` | `oauth2` | Account profile | None, returns the token's `sub` |
+Every tool requires sign-in. The server enforces it for the whole endpoint.
 
-## Architecture
+| Tool | API call | OBO scope |
+|---|---|---|
+| `get_lettuce_prices(city)` | `GET /v1/prices` (public; the token lets the API record who searched) | `orders:read` |
+| `list_lettuce_orders(status?)` | `GET /v1/orders` | `orders:read` |
+| `create_lettuce_order(city, variety, quantity, address)` | `POST /v1/orders` | `orders:write` |
+| `whoami()` | none: the `sub` of the caller's token | — |
+
+Tools return the API's objects as they are (snake_case), as structured
+content.
+
+## How it works
+
+A [FastMCP](https://gofastmcp.com) server that sticks to FastMCP's documented
+patterns:
 
 ```
-ChatGPT ── Bearer aud=https://mcp.comolechuga.cl/mcp ──▶ mcp ── Bearer aud=https://api.comolechuga.cl ──▶ api
-                                                          │
-                                                          └── OBO token exchange (RFC 8693) ──▶ Auth0
+app/
+  main.py         # the ASGI app: JWT verifier, http_app, client certificate middleware
+  server.py       # create_server(): RemoteAuthProvider and the four tools
+  config.py       # settings from environment variables (pydantic-settings)
+  models.py       # the API's types (Pydantic)
+  api.py          # API client (httpx)
+  obo.py          # Auth0 On-Behalf-Of token exchange, cached per (sub, scope)
+  client_cert.py  # only ChatGPT may connect (mutual TLS verdict from the load balancer)
 ```
 
-- **Authentication of the caller.** JWTs from the Auth0 tenant
-  `comolechuga-dev`, audience `https://mcp.comolechuga.cl/mcp` (RS256, JWKS).
-  RFC 9728 metadata is served only at
-  `/.well-known/oauth-protected-resource/mcp`. Only `POST /mcp` is the MCP
-  endpoint (stateless Streamable HTTP). Every other path returns 404.
-- **Only ChatGPT can connect in production (mTLS).** ChatGPT presents an
-  OpenAI-managed client certificate. The platform's MCP edge validates its
-  chain against OpenAI's CAs and forwards the verdict in `X-Client-Cert-*`
-  headers. `src/auth/client-cert.ts` also requires the SAN dnsName
-  `mtls.prod.connectors.openai.com`. With `MTLS_MODE=enforce` (production)
-  anything else gets 403, except `/.well-known/openai-apps-challenge` and the
-  protected resource metadata. `observe` only logs, and `off` (the default)
-  is for local development. As a result the MCP Inspector cannot reach
-  production; debug production from the logs (`client certificate check`
-  lines).
-- **Two challenge modes**, selected by `AUTH_CHALLENGE_MODE`: `chatgpt`
-  (production: HTTP 200 tool error with `_meta["mcp/www_authenticate"]`) and
-  `mcp-spec` (local: HTTP 401/403 with `WWW-Authenticate`). Each tool declares
-  `securitySchemes`. See `src/auth/mode.ts` and
-  [docs/authentication.md](docs/authentication.md).
-- **No token passthrough.** Protected tools exchange the caller's token at
-  Auth0 for an API token with only the tool's scope (`src/auth/obo.ts`).
-  Tokens are cached in memory per `(sub, scope)` until 60 s before `exp`.
-  The API enforces scopes and ownership again. API 401/403 responses and
-  refused exchanges become the tool's sign-in challenge.
-
-Code map:
-
-| Path | |
-|---|---|
-| `src/auth/access.ts` | Tool access rules (single source of truth) and `securitySchemes` |
-| `src/auth/mode.ts`, `chatgpt.ts`, `mcp-spec.ts`, `guard.ts` | Challenge modes |
-| `src/auth/token.ts` | Token verification, RFC 9728 metadata |
-| `src/auth/obo.ts` | On-Behalf-Of exchange and token cache |
-| `src/api.ts` | API client and response schemas |
-| `src/tools.ts` | MCP tools |
-| `infra/` | Cloud Run, Auth0 resource servers, OBO clients and grants, Secret Manager |
+- **Sign-in.** `RemoteAuthProvider` with a `JWTVerifier` for Auth0 (RS256,
+  issuer, audience `https://mcp.comolechuga.cl/mcp`). Every request needs a
+  token with `orders:read` and `orders:write`. Otherwise FastMCP answers as
+  the MCP specification says: `401` with `WWW-Authenticate:
+  Bearer resource_metadata=...`, or `403 insufficient_scope`. It also serves
+  the RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp`.
+  ChatGPT and the MCP Inspector sign in the same way, so there is no
+  client-specific code. Details: [docs/authentication.md](docs/authentication.md).
+- **Calling the API.** The caller's token is never forwarded. Each tool
+  exchanges it through Auth0 On-Behalf-Of for an API token with only the
+  scope the tool needs, and the API sees the chain (`act`) ending at ChatGPT.
+- **Errors.** API failures become tool errors (`ToolError`): an unknown city
+  lists the supported cities, a rejected order shows the API's validation
+  detail, a refused token asks to sign in again, and anything else says the
+  service is unavailable. Unexpected exceptions are masked.
+- **Transport.** Stateless Streamable HTTP with JSON responses
+  (`stateless_http=True`, `json_response=True`), which suits Cloud Run.
+- **Only ChatGPT.** In production `MTLS_MODE=enforce`. The MCP edge load
+  balancer validates ChatGPT's OpenAI-managed client certificate, and the
+  middleware also requires the SAN `mtls.prod.connectors.openai.com`. See
+  `app/client_cert.py`.
 
 ## Configuration
 
-| Variable | Description |
-|---|---|
-| `PORT` | Listen port. Defaults to `8080`. |
-| `PUBLIC_URL` | Public origin. The OAuth resource is `$PUBLIC_URL/mcp`. Defaults to `http://localhost:$PORT`. |
-| `AUTH0_ISSUER` | Auth0 issuer with trailing slash. Empty disables protected tools. |
-| `AUTH0_AUDIENCE` | Expected token audience. Defaults to `$PUBLIC_URL/mcp`. |
-| `AUTH_CHALLENGE_MODE` | `chatgpt` (default) or `mcp-spec`. |
-| `MTLS_MODE` | `off` (default), `observe` or `enforce`. Checks the ChatGPT client certificate verdict from the MCP edge. |
-| `API_BASE_URL` | Lettuce API. Defaults to `https://api.comolechuga.cl`. |
-| `API_AUDIENCE` | Audience requested in the exchange. Defaults to `https://api.comolechuga.cl`. |
-| `OBO_CLIENT_ID`, `OBO_CLIENT_SECRET` | On-Behalf-Of client. Without them the order tools return an error. |
+| Variable | Default | Purpose |
+|---|---|---|
+| `PUBLIC_URL` | `http://localhost:8080` | Origin of this server; the OAuth resource is `$PUBLIC_URL/mcp` |
+| `AUTH0_ISSUER` | `https://comolechuga-dev.us.auth0.com/` | Token issuer |
+| `MTLS_MODE` | `off` | `off`, `observe` or `enforce` |
+| `API_BASE_URL`, `API_AUDIENCE` | `https://api.comolechuga.cl` | The API and the audience of exchanged tokens |
+| `OBO_CLIENT_ID`, `OBO_CLIENT_SECRET` | empty | On-Behalf-Of client. Without it, tools answer "unavailable" |
 
 ## Local development
 
-The MCP runs alone on `http://localhost:8080/mcp` and calls the production API
-by default. Auth0 has a separate resource server (`http://localhost:8080/mcp`)
-and OBO client for it, so local tokens and secrets never work against
-production.
+Requires [uv](https://docs.astral.sh/uv/). The server runs alone on
+`http://localhost:8080/mcp` and calls the production API. Auth0 has a separate
+resource server (`http://localhost:8080/mcp`) and OBO client for it, so local
+tokens and secrets never work against production.
 
-1. Create `.env` and fill in the local OBO client. The secret is a sensitive
+1. Create `.env` with the local OBO client. The secret is a sensitive
    Terraform output (reading it needs access to the state bucket):
 
    ```sh
@@ -93,24 +85,20 @@ production.
    terraform output -raw obo_local_client_secret   # OBO_CLIENT_SECRET
    ```
 
-2. Start the server with either:
+2. Start the server:
 
    ```sh
-   npm install && npm run dev     # hot reload, reads .env
-   docker compose up --build      # same, in a container
+   uv sync
+   uv run uvicorn app.main:app --port 8080 --reload   # or: docker compose up --build
    ```
 
-3. Call it with the MCP Inspector CLI. `.env.example` sets
-   `AUTH_CHALLENGE_MODE=mcp-spec`, so a protected tool answers HTTP 401 and
-   the Inspector runs OAuth (DCR, browser login, retry):
+3. Call it with the MCP Inspector CLI. The first call runs OAuth (dynamic
+   registration, browser login), exactly as ChatGPT does:
 
    ```sh
-   npx @modelcontextprotocol/inspector --cli http://localhost:8080/mcp \
-     --transport http --method tools/call --tool-name get_lettuce_prices --tool-arg city=Santiago
-
    MCP_AUTO_OPEN_ENABLED=true npx @modelcontextprotocol/inspector --cli \
      http://localhost:8080/mcp --transport http \
-     --method tools/call --tool-name list_lettuce_orders
+     --method tools/call --tool-name get_lettuce_prices --tool-arg city=Santiago
    ```
 
    `MCP_AUTO_OPEN_ENABLED=true` opens the browser when stdin is not a TTY. Add
@@ -120,28 +108,28 @@ production.
 ## Tests
 
 ```sh
-npm install
-npm run typecheck
-npm test
+uv run pytest
 ```
 
-The tests sign tokens with a local JWKS server and script Auth0 and the API
-through a fake `fetch`. They cover both challenge modes, the RFC 9728 metadata
-and strict paths, the OBO request, caching and expiry, exchange failures, and
-API 401/403 mapping.
+The tests run the real ASGI app with Starlette's `TestClient`, sign tokens with
+a test key, and fake Auth0 and the API with `httpx.MockTransport`. They cover
+the 401/403 challenges and metadata, every tool, the OBO request, caching and
+failures, error mapping, and the client certificate check.
 
 ## Deployment
 
-`.github/workflows/deploy.yml` runs on every push to `main`: tests, then
-`docker build --target prod` and push to
-`us-central1-docker.pkg.dev/lettuce-mcp/services/mcp:<sha>`, then
-`terraform apply` in `infra/` with the image digest. Terraform manages:
+`.github/workflows/deploy.yml` runs on every push to `main`:
+1. lint and tests;
+2. build and push `us-central1-docker.pkg.dev/lettuce-mcp/services/mcp:<sha>`;
+3. `terraform apply` in `infra/` with the image digest.
+
+Terraform manages:
 
 - Cloud Run service `mcp` (ingress from the load balancer only, `allUsers`
-  invoker, runtime SA `run-mcp`, 0 to 2 instances, `AUTH_CHALLENGE_MODE=chatgpt`, `MTLS_MODE=enforce`);
+  invoker, runtime SA `run-mcp`, 0 to 2 instances, `MTLS_MODE=enforce`);
 - Auth0 resource servers `https://mcp.comolechuga.cl/mcp` and
   `http://localhost:8080/mcp`, scopes `orders:read` and `orders:write`, and the
-  default third-party client grant used by ChatGPT;
+  default third-party client grant used by ChatGPT and the Inspector;
 - OBO Custom API clients `comolechuga-mcp-obo` and `comolechuga-mcp-obo-local`,
   their `client_secret_post` credentials, and their user grants to the API;
 - Secret Manager secret `mcp-obo-client-secret`, mounted as `OBO_CLIENT_SECRET`.
@@ -155,5 +143,5 @@ terraform plan -var auth0_cli_login=true \
     --format='value(spec.template.spec.containers[0].image)')
 ```
 
-Registering the app in ChatGPT is done by hand: auth method "OAuth + No auth",
-URL `https://mcp.comolechuga.cl/mcp`.
+Registering the app in ChatGPT is done by hand: auth method **"OAuth"**, URL
+`https://mcp.comolechuga.cl/mcp`.

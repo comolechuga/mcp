@@ -1,26 +1,16 @@
-FROM node:24.22.3-slim AS base
-WORKDIR /app
-ENV NODE_ENV=production
+FROM python:3.14.10-slim
 
-# Development image: full dependencies, sources mounted by docker compose.
-FROM base AS dev
-ENV NODE_ENV=development
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
-COPY tsconfig.json ./
-COPY src ./src
+COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /bin/uv
+
+WORKDIR /code
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1 PATH="/code/.venv/bin:$PATH" \
+    FASTMCP_ENABLE_RICH_LOGGING=false
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+
+COPY app ./app
+
+USER nobody
 EXPOSE 8080
-CMD ["npm", "run", "dev"]
-
-FROM dev AS build
-RUN npm run build
-
-# Production image: compiled output and runtime dependencies only.
-FROM base AS prod
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
-COPY --from=build /app/dist ./dist
-USER node
-ENV PORT=8080
-EXPOSE 8080
-CMD ["node", "dist/index.js"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
