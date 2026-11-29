@@ -153,3 +153,18 @@ def test_missing_obo_configuration_is_unavailable(downstream):
         result = call_tool(client, "list_lettuce_orders")
     assert "unavailable" in result["content"][0]["text"]
     assert downstream.requests == []
+
+
+def test_api_timeout_is_unavailable_and_logged(downstream, capsys):
+    from .conftest import build_client
+
+    def slow(request: httpx.Request):
+        if str(request.url).startswith(f"{API}/v1/orders"):
+            raise httpx.ReadTimeout("", request=request)
+        return None
+
+    downstream.override = slow
+    with build_client(downstream) as client:
+        result = call_tool(client, "list_lettuce_orders")
+    assert "unavailable" in result["content"][0]["text"]
+    assert "ReadTimeout" in capsys.readouterr().out

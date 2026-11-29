@@ -78,7 +78,8 @@ def create_server(settings: Settings, verifier: TokenVerifier, http: httpx.Async
 
     async def api_failure(error: Exception, scope: str, city: str | None = None) -> ToolError:
         """Maps an API failure to the message the user sees."""
-        log("WARNING", str(error))
+        # repr: some httpx errors (timeouts) have an empty message.
+        log("WARNING", f"API call failed: {error!r}")
         if isinstance(error, ApiError):
             if error.status in (401, 403):
                 obo.invalidate(get_access_token().claims["sub"], scope)

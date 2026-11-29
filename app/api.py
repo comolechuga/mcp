@@ -8,6 +8,8 @@ from pydantic import TypeAdapter
 
 from .models import Order, OrderStatus, Prices
 
+API_TIMEOUT_SECONDS = 30
+
 
 class ApiError(Exception):
     """A non-2xx API response. `detail` is FastAPI's error text."""
@@ -54,8 +56,9 @@ class ApiClient:
 
     async def request(self, method: str, path: str, token: str | None = None, **kwargs) -> Any:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        # Generous: the API scales to zero, and a cold start takes several seconds.
         response = await self.http.request(
-            method, f"{self.base_url}{path}", headers=headers, timeout=10, **kwargs
+            method, f"{self.base_url}{path}", headers=headers, timeout=API_TIMEOUT_SECONDS, **kwargs
         )
         if response.is_error:
             try:
