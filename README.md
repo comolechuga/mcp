@@ -29,6 +29,16 @@ ChatGPT ── Bearer aud=https://mcp.comolechuga.cl/mcp ──▶ mcp ── Be
   RFC 9728 metadata is served only at
   `/.well-known/oauth-protected-resource/mcp`. Only `POST /mcp` is the MCP
   endpoint (stateless Streamable HTTP). Every other path returns 404.
+- **Only ChatGPT can connect in production (mTLS).** ChatGPT presents an
+  OpenAI-managed client certificate. The platform's MCP edge validates its
+  chain against OpenAI's CAs and forwards the verdict in `X-Client-Cert-*`
+  headers. `src/auth/client-cert.ts` also requires the SAN dnsName
+  `mtls.prod.connectors.openai.com`. With `MTLS_MODE=enforce` (production)
+  anything else gets 403, except `/.well-known/openai-apps-challenge` and the
+  protected resource metadata. `observe` only logs, and `off` (the default)
+  is for local development. As a result the MCP Inspector cannot reach
+  production; debug production from the logs (`client certificate check`
+  lines).
 - **Two challenge modes**, selected by `AUTH_CHALLENGE_MODE`: `chatgpt`
   (production: HTTP 200 tool error with `_meta["mcp/www_authenticate"]`) and
   `mcp-spec` (local: HTTP 401/403 with `WWW-Authenticate`). Each tool declares
@@ -61,6 +71,7 @@ Code map:
 | `AUTH0_ISSUER` | Auth0 issuer with trailing slash. Empty disables protected tools. |
 | `AUTH0_AUDIENCE` | Expected token audience. Defaults to `$PUBLIC_URL/mcp`. |
 | `AUTH_CHALLENGE_MODE` | `chatgpt` (default) or `mcp-spec`. |
+| `MTLS_MODE` | `off` (default), `observe` or `enforce`. Checks the ChatGPT client certificate verdict from the MCP edge. |
 | `API_BASE_URL` | Lettuce API. Defaults to `https://api.comolechuga.cl`. |
 | `API_AUDIENCE` | Audience requested in the exchange. Defaults to `https://api.comolechuga.cl`. |
 | `OBO_CLIENT_ID`, `OBO_CLIENT_SECRET` | On-Behalf-Of client. Without them the order tools return an error. |
@@ -127,7 +138,7 @@ API 401/403 mapping.
 `terraform apply` in `infra/` with the image digest. Terraform manages:
 
 - Cloud Run service `mcp` (ingress from the load balancer only, `allUsers`
-  invoker, runtime SA `run-mcp`, 0 to 2 instances, `AUTH_CHALLENGE_MODE=chatgpt`);
+  invoker, runtime SA `run-mcp`, 0 to 2 instances, `AUTH_CHALLENGE_MODE=chatgpt`, `MTLS_MODE=enforce`);
 - Auth0 resource servers `https://mcp.comolechuga.cl/mcp` and
   `http://localhost:8080/mcp`, scopes `orders:read` and `orders:write`, and the
   default third-party client grant used by ChatGPT;
