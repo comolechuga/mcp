@@ -68,6 +68,7 @@ export function testConfig(issuer: string, overrides: Partial<Config> = {}): Con
     issuer,
     audience: resourceUrl,
     authChallengeMode: "chatgpt",
+    mtlsMode: "off",
     apiBaseUrl,
     obo,
     ...overrides,

@@ -63,6 +63,12 @@ resource "google_cloud_run_v2_service" "mcp" {
         value = "chatgpt"
       }
       env {
+        # Only ChatGPT (OpenAI-managed client certificate) may connect.
+        # See src/auth/client-cert.ts. Rollout: observe, then enforce.
+        name  = "MTLS_MODE"
+        value = "observe"
+      }
+      env {
         name  = "API_BASE_URL"
         value = local.api_url
       }

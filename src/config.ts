@@ -1,3 +1,4 @@
+import { parseMtlsMode, type MtlsMode } from "./auth/mtls-mode.js";
 import { parseAuthChallengeMode, type AuthChallengeMode } from "./auth/mode.js";
 
 /** Path of the MCP endpoint. Also part of the OAuth resource identifier. */
@@ -25,6 +26,8 @@ export interface Config {
   audience: string;
   /** How sign-in and scope challenges reach the client. See auth/mode.ts. */
   authChallengeMode: AuthChallengeMode;
+  /** Client certificate (mTLS) check for ChatGPT. See auth/client-cert.ts. */
+  mtlsMode: MtlsMode;
   /** Base URL of the lettuce API, without a trailing slash. */
   apiBaseUrl: string;
   /** On-Behalf-Of token exchange. Undefined disables the order tools. */
@@ -59,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     issuer,
     audience: env.AUTH0_AUDIENCE || resourceUrl,
     authChallengeMode: parseAuthChallengeMode(env.AUTH_CHALLENGE_MODE),
+    mtlsMode: parseMtlsMode(env.MTLS_MODE),
     apiBaseUrl,
     obo,
   };

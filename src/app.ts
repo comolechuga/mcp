@@ -1,5 +1,6 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
+import { requireChatGptClientCert } from "./auth/client-cert.js";
 import { mcpSpecChallenge } from "./auth/mcp-spec.js";
 import { optionalBearerAuth, PROTECTED_RESOURCE_METADATA_PATH, protectedResourceMetadata, type TokenVerifier } from "./auth/token.js";
 import { MCP_PATH } from "./config.js";
@@ -11,6 +12,8 @@ export function createApp(deps: ToolDeps, verifier: TokenVerifier): express.Expr
   app.disable("x-powered-by");
   // Only the exact /mcp path is the MCP endpoint; /mcp/ is not found.
   app.set("strict routing", true);
+  // Transport-level check first: in production only ChatGPT gets past this.
+  app.use(requireChatGptClientCert(config.mtlsMode));
   app.use(express.json({ limit: "1mb" }));
 
   // RFC 9728 metadata, only at the location derived from the resource URL.
