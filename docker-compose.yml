@@ -1,0 +1,18 @@
+name: comolechuga-mcp
+
+# The MCP server alone, with hot reload. It calls the API at API_BASE_URL
+# (production by default) and Auth0 for token exchange. Settings come from .env.
+services:
+  mcp:
+    build:
+      context: .
+      target: dev
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./src:/app/src:ro
