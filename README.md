@@ -7,14 +7,14 @@ tool calls the [lettuce API](https://github.com/comolechuga/api)
 [`platform/docs/contracts.md`](https://github.com/comolechuga/platform/blob/main/docs/contracts.md)
 (sections 7 and 9 for this service).
 
-## Airline scenario
+## Tools
 
-| Tool | Auth | Airline equivalent | API call |
+| Tool | Auth | Purpose | API call |
 |---|---|---|---|
-| `get_lettuce_prices` | `noauth` | Search flights | `GET /v1/prices?city=`, no token |
-| `list_lettuce_orders` | `oauth2`, `orders:read` | View my bookings | `GET /v1/orders`, OBO token |
-| `create_lettuce_order` | `oauth2`, `orders:write` | Book a flight | `POST /v1/orders`, OBO token |
-| `whoami` | `oauth2` | Profile | None, returns the token's `sub` |
+| `get_lettuce_prices` | `noauth` | Search lettuce prices by city | `GET /v1/prices?city=`, no token |
+| `list_lettuce_orders` | `oauth2`, `orders:read` | List the user's orders | `GET /v1/orders`, OBO token |
+| `create_lettuce_order` | `oauth2`, `orders:write` | Create an order | `POST /v1/orders`, OBO token |
+| `whoami` | `oauth2` | Account profile | None, returns the token's `sub` |
 
 ## Architecture
 

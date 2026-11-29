@@ -122,22 +122,23 @@ tool runs, so it is a plain tool error; sign in again with `--relogin`.
 
 ## Verified behaviour
 
-These checks were made on the archived `public-chatgpt-app` server, which had
-the same authentication code and stored orders itself.
+**Production, this server (2026-11-29).** The full evidence is in
+[platform/docs/verification.md](https://github.com/comolechuga/platform/blob/main/docs/verification.md).
 
-**Production, `chatgpt` mode (2026-11-29)**
-
-- The public tool runs without sign-in.
-- A protected tool without a token returns HTTP 200 with the `_meta`
-  challenge, and ChatGPT shows the sign-in prompt.
-- The Auth0 log shows a ChatGPT login and code exchange for audience
-  `https://mcp.comolechuga.cl/mcp`. After that, the order tools work: an order
-  was created in Firestore for the same `google-oauth2|…` user as the earlier
-  test.
+- The public tool runs without sign-in. The first protected tool returns the
+  `_meta` challenge, and ChatGPT shows the sign-in prompt ("OAuth + No auth").
+- After sign-in, the order tools work through OBO. The API records
+  `client_id` = the OBO client and an `act` chain ending at
+  `https://chatgpt.com/oauth/client.json`. A repeated call reuses the cached
+  exchanged token.
+- ChatGPT requested every advertised scope at sign-in, not only the scope of
+  the tool that triggered it. The same happened with the MCP Inspector (below).
+- Production accepts only ChatGPT's client certificate (`MTLS_MODE=enforce`).
+  `curl` and the MCP Inspector get 403, and the protected resource metadata
+  stays public.
 - Each reconnect starts with ChatGPT probes (`aiohttp`) that send no `Accept`
   header and get 406, plus one 400 before the first successful call. Both are
   expected and harmless.
-- Auth0 logs do not show which `scope` ChatGPT requested.
 
 **Local, `mcp-spec` mode, MCP Inspector CLI 2.17.0**
 
@@ -166,7 +167,9 @@ to discard the stored token.
 
 - Does ChatGPT honour HTTP 401 or 403 on `tools/call` in "OAuth + No auth" mode?
   If it does, `mcp-spec` could become the only mode.
-- Does ChatGPT merge scopes it already holds with the challenge scope on
-  re-authorization, or request only the challenge scope?
-- Should `scopes_supported` advertise only `orders:read`, so that
-  `orders:write` is requested by step-up?
+- ChatGPT requests all advertised scopes at the first sign-in. Would
+  advertising only `orders:read` in `scopes_supported` make it request
+  `orders:write` later through step-up? When it re-authorizes, does it merge
+  the scopes it already holds, as the MCP specification asks?
+- Does Auth0 OBO refuse a scope that the subject token does not carry? This
+  is not verified; see the verification page.
