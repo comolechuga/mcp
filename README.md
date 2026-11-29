@@ -126,7 +126,7 @@ failures, error mapping, and the client certificate check.
 Terraform manages:
 
 - Cloud Run service `mcp` (ingress from the load balancer only, `allUsers`
-  invoker, runtime SA `run-mcp`, 0 to 2 instances, `MTLS_MODE=enforce`);
+  invoker, runtime SA `run-mcp`, 1 to 2 instances (one always warm, CPU only during requests), `MTLS_MODE=enforce`);
 - Auth0 resource servers `https://mcp.comolechuga.cl/mcp` and
   `http://localhost:8080/mcp`, scopes `orders:read` and `orders:write`, and the
   default third-party client grant used by ChatGPT and the Inspector;

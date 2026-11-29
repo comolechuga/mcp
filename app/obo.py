@@ -6,7 +6,7 @@ Auth0 adds an `act` claim naming this server's OBO client and the original
 client, for example ChatGPT.
 
 Exchanged tokens are cached in memory per (sub, scope) until 60 s before they
-expire. The cache is per instance, and Cloud Run scales to zero, so it is
+expire. The cache is per instance, and instances are replaced on every deploy, so it is
 short-lived anyway.
 """
 

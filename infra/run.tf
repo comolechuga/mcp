@@ -25,7 +25,9 @@ resource "google_cloud_run_v2_service" "mcp" {
     service_account = local.platform.runtime_service_accounts.mcp
 
     scaling {
-      min_instance_count = 0
+      # One warm instance: no cold starts. With cpu_idle = true it is billed
+      # at the lower idle rate between requests (CPU only during requests).
+      min_instance_count = 1
       max_instance_count = 2
     }
 

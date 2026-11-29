@@ -56,7 +56,7 @@ class ApiClient:
 
     async def request(self, method: str, path: str, token: str | None = None, **kwargs) -> Any:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        # Generous: the API scales to zero, and a cold start takes several seconds.
+        # Generous: a new API instance (deploy or scale-out) takes several seconds to start.
         response = await self.http.request(
             method, f"{self.base_url}{path}", headers=headers, timeout=API_TIMEOUT_SECONDS, **kwargs
         )
